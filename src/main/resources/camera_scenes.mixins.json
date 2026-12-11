@@ -7,7 +7,9 @@
     "CameraMixin",
     "MinecraftMixin",
     "LevelRendererMixin",
-    "MouseHandlerMixin"
+    "MouseHandlerMixin",
+    "KeyboardHandlerMixin",
+    "GameRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

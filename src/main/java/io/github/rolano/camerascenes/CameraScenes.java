@@ -2,6 +2,10 @@ package io.github.rolano.camerascenes;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -10,6 +14,7 @@ import net.minecraft.client.CameraType;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -23,12 +28,18 @@ import org.slf4j.LoggerFactory;
 public final class CameraScenes implements ClientModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("camera_scenes");
     static final SceneStore STORE = new SceneStore(FabricLoader.getInstance().getConfigDir().resolve("camera-scenes.json"));
-    static final KeyMapping[] SCENES = new KeyMapping[SceneStore.CAPACITY];
+    private static final String MENU = "key.camera_scenes.menu";
+    private static final String CREATE = "key.camera_scenes.create";
+    private static final String STREAM = "key.camera_scenes.stream";
+    private static KeyMapping menu;
+    private static KeyMapping create;
+    private static KeyMapping stream;
+    private static Map<String, String> oldControls = Map.of();
+    private static boolean remapDefaults;
     private static int active = -1;
     private static CameraType previousPerspective;
     private static ClientLevel viewedLevel;
     private static boolean streaming;
-    private static boolean pointerPreview;
     private static boolean readable = true;
 
     @Override
@@ -39,14 +50,34 @@ public final class CameraScenes implements ClientModInitializer {
             readable = false;
             LOG.error("Could not load camera scenes", e);
         }
-        KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("camera_scenes", "controls"));
-        KeyMapping menu = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.camera_scenes.menu", GLFW.GLFW_KEY_F10, category));
-        KeyMapping create = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.camera_scenes.create", GLFW.GLFW_KEY_F9, category));
-        KeyMapping stream = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.camera_scenes.stream", GLFW.GLFW_KEY_F8, category));
-        for (int i = 0; i < SCENES.length; i++) {
-            SCENES[i] = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.camera_scenes.slot." + (i + 1), InputConstants.UNKNOWN.getValue(), category));
+        if (readable && !STORE.migrated()) {
+            try {
+                oldControls = readControls(FabricLoader.getInstance().getGameDir().resolve("options.txt"));
+                remapDefaults = oldControls.containsKey("key.camera_scenes.slot.1");
+                String[] old = new String[SceneStore.CAPACITY];
+                for (int i = 0; i < old.length; i++) {
+                    String value = oldControls.get("key.camera_scenes.slot." + (i + 1));
+                    if (value != null && !value.equals(InputConstants.UNKNOWN.getName())) old[i] = value;
+                }
+                STORE.migrate(old);
+            } catch (IOException e) {
+                LOG.error("Could not migrate camera controls", e);
+            }
         }
+        KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("camera_scenes", "controls"));
+        menu = KeyMappingHelper.registerKeyMapping(new KeyMapping(MENU, GLFW.GLFW_KEY_EQUAL, category));
+        create = KeyMappingHelper.registerKeyMapping(new KeyMapping(CREATE, GLFW.GLFW_KEY_MINUS, category));
+        stream = KeyMappingHelper.registerKeyMapping(new KeyMapping(STREAM, GLFW.GLFW_KEY_BACKSPACE, category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (remapDefaults) {
+                remapDefaults = false;
+                updateDefault(menu, MENU, "key.keyboard.f10");
+                updateDefault(create, CREATE, "key.keyboard.f9");
+                updateDefault(stream, STREAM, "key.keyboard.f8");
+                KeyMapping.resetMapping();
+                client.options.save();
+                oldControls = Map.of();
+            }
             if (active >= 0 && (viewedLevel != client.level || client.player == null || activeScene() == null)) exit(client);
             if (client.level == null || client.player == null || client.screen != null) return;
             if (menu.consumeClick()) {
@@ -62,13 +93,56 @@ public final class CameraScenes implements ClientModInitializer {
                 streaming = !streaming;
                 message(client, streaming ? "stream_on" : "stream_off");
             }
-            for (int i = 0; i < SCENES.length; i++) {
-                if (SCENES[i].consumeClick() && STORE.get(i) != null) {
-                    if (i == active) exit(client);
-                    else activate(client, i);
-                }
-            }
         });
+    }
+
+    static Map<String, String> readControls(Path options) throws IOException {
+        if (!Files.isRegularFile(options)) return Map.of();
+        Map<String, String> values = new HashMap<>();
+        for (String line : Files.readAllLines(options)) {
+            int split = line.indexOf(':');
+            if (split > 4 && line.startsWith("key_key.camera_scenes.")) values.put(line.substring(4, split), line.substring(split + 1));
+        }
+        return values;
+    }
+
+    private static void updateDefault(KeyMapping mapping, String id, String previous) {
+        if (previous.equals(oldControls.get(id))) mapping.setKey(mapping.getDefaultKey());
+    }
+
+    static InputConstants.Key key(int slot) {
+        String key = STORE.binding(slot);
+        if (key == null) return InputConstants.UNKNOWN;
+        try {
+            return InputConstants.getKey(key);
+        } catch (IllegalArgumentException e) {
+            return InputConstants.UNKNOWN;
+        }
+    }
+
+    static Component keyLabel(int slot) {
+        return key(slot).getDisplayName();
+    }
+
+    static boolean reserved(Minecraft client, KeyEvent event) {
+        return event.key() == GLFW.GLFW_KEY_ESCAPE || client.options.keyTogglePerspective.matches(event)
+            || (menu != null && menu.matches(event)) || (create != null && create.matches(event))
+            || (stream != null && stream.matches(event));
+    }
+
+    public static boolean keyPress(Minecraft client, int action, KeyEvent event) {
+        if (client.screen != null || client.getOverlay() != null || client.level == null || client.player == null) return false;
+        if (event.key() == GLFW.GLFW_KEY_ESCAPE && action == GLFW.GLFW_PRESS) return exit(client);
+        if ((action != GLFW.GLFW_PRESS && action != GLFW.GLFW_REPEAT) || reserved(client, event)) return false;
+        InputConstants.Key pressed = InputConstants.getKey(event);
+        for (int slot = 0; slot < SceneStore.CAPACITY; slot++) {
+            if (STORE.get(slot) == null || !pressed.equals(key(slot))) continue;
+            if (action == GLFW.GLFW_REPEAT) return true;
+            if (slot != active) activate(client, slot);
+            else if (STORE.repeatExits()) exit(client);
+            return true;
+        }
+        return false;
     }
 
     public static Scene activeScene() {
@@ -79,7 +153,6 @@ public final class CameraScenes implements ClientModInitializer {
         if (active < 0) return false;
         active = -1;
         viewedLevel = null;
-        pointerPreview = false;
         if (previousPerspective != null) client.options.setCameraType(previousPerspective);
         previousPerspective = null;
         if (STORE.autoStream()) streaming = false;
@@ -95,7 +168,6 @@ public final class CameraScenes implements ClientModInitializer {
         }
         if (active < 0) previousPerspective = client.options.getCameraType();
         active = index;
-        pointerPreview = false;
         viewedLevel = client.level;
         client.options.setCameraType(CameraType.THIRD_PERSON_BACK);
         if (STORE.autoStream()) streaming = true;
@@ -127,12 +199,16 @@ public final class CameraScenes implements ClientModInitializer {
     }
 
     static boolean save(Minecraft client, int slot, Scene scene) {
+        return save(client, slot, scene, key(slot));
+    }
+
+    static boolean save(Minecraft client, int slot, Scene scene, InputConstants.Key key) {
         if (!readable) {
             message(client, "load_failed");
             return false;
         }
         try {
-            STORE.put(slot, scene);
+            STORE.put(slot, scene, key == InputConstants.UNKNOWN ? null : key.getName());
             if (slot == active && scene == null) exit(client);
             return true;
         } catch (IOException e) {
@@ -142,23 +218,17 @@ public final class CameraScenes implements ClientModInitializer {
         }
     }
 
-    static void toggleSettings(Minecraft client, boolean auto, boolean markers) {
+    static void toggleSettings(Minecraft client, boolean auto, boolean markers, boolean repeat) {
         if (!readable) {
             message(client, "load_failed");
             return;
         }
         try {
-            STORE.settings(auto, markers);
+            STORE.settings(auto, markers, repeat);
         } catch (IOException e) {
             LOG.error("Could not save camera scene settings", e);
             message(client, "save_failed");
         }
-    }
-
-    static void bind(Minecraft client, int slot, InputConstants.Key key) {
-        SCENES[slot].setKey(key);
-        KeyMapping.resetMapping();
-        client.options.save();
     }
 
     static void message(Minecraft client, String key) {
@@ -191,13 +261,12 @@ public final class CameraScenes implements ClientModInitializer {
 
     public static boolean click(Minecraft client, int button) {
         if (client.screen != null || client.player == null || client.level == null) return false;
-        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && pointerPreview) return exit(client);
+        if (active >= 0) return false;
         if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT && button != GLFW.GLFW_MOUSE_BUTTON_RIGHT) return false;
         int target = targetedScene(client);
         if (target < 0) return false;
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             activate(client, target);
-            pointerPreview = true;
         } else {
             client.setScreen(new SceneEditScreen(target, null, false));
         }

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "camera_scenes",
-  "version": "1.0",
+  "version": "1.0.1",
   "name": "Camera Scenes",
   "description": "Place cameras and switch shots live.",
   "authors": ["Rolano"],

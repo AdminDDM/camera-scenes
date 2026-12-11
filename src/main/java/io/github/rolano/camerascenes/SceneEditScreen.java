@@ -66,7 +66,6 @@ final class SceneEditScreen extends Screen {
         addRenderableWidget(Button.builder(Component.translatable("camera_scenes.save"), b -> commit(false)).bounds(center + 2, top + 94, 128, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("camera_scenes.delete"), b -> minecraft.setScreen(new ConfirmScreen(approved -> {
             if (approved && CameraScenes.save(minecraft, slot, null)) {
-                CameraScenes.bind(minecraft, slot, InputConstants.UNKNOWN);
                 onClose();
             } else minecraft.setScreen(this);
         }, Component.translatable("camera_scenes.delete"), Component.literal(scene.name())))).bounds(center - 130, top + 118, 128, 20).build());
@@ -75,16 +74,17 @@ final class SceneEditScreen extends Screen {
 
     private Component keyLabel() {
         if (capturing) return Component.translatable("camera_scenes.press_key");
-        return changedKey ? key.getDisplayName() : CameraScenes.SCENES[slot].getTranslatedKeyMessage();
+        return changedKey ? key.getDisplayName() : CameraScenes.keyLabel(slot);
     }
 
     @Override
     public boolean keyPressed(KeyEvent event) {
         if (!capturing) return super.keyPressed(event);
         capturing = false;
-        changedKey = true;
-        key = event.key() == GLFW.GLFW_KEY_ESCAPE || event.key() == GLFW.GLFW_KEY_BACKSPACE
-            ? InputConstants.UNKNOWN : InputConstants.getKey(event);
+        if (event.key() != GLFW.GLFW_KEY_ESCAPE) {
+            changedKey = true;
+            key = event.key() == GLFW.GLFW_KEY_DELETE ? InputConstants.UNKNOWN : InputConstants.getKey(event);
+        }
         bind.setMessage(keyLabel());
         return true;
     }
@@ -102,14 +102,15 @@ final class SceneEditScreen extends Screen {
             return;
         }
         if (locate && (minecraft.player == null || minecraft.level == null)) return;
-        if (changedKey && key != InputConstants.UNKNOWN && key.getType() == InputConstants.Type.KEYSYM) {
-            KeyEvent event = new KeyEvent(key.getValue(), 0, 0);
-            if (minecraft.options.keyTogglePerspective.matches(event)) {
+        if (changedKey && key != InputConstants.UNKNOWN) {
+            KeyEvent event = key.getType() == InputConstants.Type.SCANCODE
+                ? new KeyEvent(GLFW.GLFW_KEY_UNKNOWN, key.getValue(), 0) : new KeyEvent(key.getValue(), 0, 0);
+            if (CameraScenes.reserved(minecraft, event)) {
                 error = Component.translatable("camera_scenes.reserved");
                 return;
             }
-            for (int i = 0; i < CameraScenes.SCENES.length; i++) {
-                if (i != slot && CameraScenes.STORE.get(i) != null && CameraScenes.SCENES[i].matches(event)) {
+            for (int i = 0; i < CameraScenes.capacity(); i++) {
+                if (i != slot && CameraScenes.STORE.get(i) != null && key.equals(CameraScenes.key(i))) {
                     error = Component.translatable("camera_scenes.used", i + 1);
                     return;
                 }
@@ -134,10 +135,7 @@ final class SceneEditScreen extends Screen {
                 return;
             }
         }
-        if (CameraScenes.save(minecraft, slot, scene)) {
-            if (changedKey) CameraScenes.bind(minecraft, slot, key);
-            onClose();
-        }
+        if (CameraScenes.save(minecraft, slot, scene, changedKey ? key : CameraScenes.key(slot))) onClose();
     }
 
     private double number(String value) {
