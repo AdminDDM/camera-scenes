@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "camera_scenes",
+  "version": "1.0",
+  "name": "Camera Scenes",
+  "description": "Place cameras and switch shots live.",
+  "authors": ["Rolano"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {"client": ["io.github.rolano.camerascenes.CameraScenes"]},
+  "mixins": ["camera_scenes.mixins.json"],
+  "depends": {"fabricloader": ">=0.19.3", "fabric-api": "*", "minecraft": "26.1.2", "java": ">=25"}
+}
